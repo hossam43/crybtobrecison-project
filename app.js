@@ -30,6 +30,7 @@ const STATE = {
   orderType: "market",
   virtualBalance: parseFloat(localStorage.getItem("cp_balance") || "10000"),
   positions: JSON.parse(localStorage.getItem("cp_positions") || "[]"),
+  orders: JSON.parse(localStorage.getItem("cp_orders") || "[]"), // pending limit orders
   history: JSON.parse(localStorage.getItem("cp_history") || "[]"),
   pnlHistory: JSON.parse(localStorage.getItem("cp_pnl") || "[]"),
   chartData: [],        // simulated candles
@@ -131,6 +132,7 @@ function simulatePriceMove() {
   updateMarketTable();
   updateChartHeader();
   updateTradeSummary();
+  updatePositionsPnL(); // keep open-position P&L live between API calls
 }
 
 fetchPrices();
@@ -480,26 +482,54 @@ document.getElementById("trade-submit-btn").addEventListener("click", placeTrade
 function placeTrade() {
   const amount = parseFloat(document.getElementById("trade-amount").value);
   if (!amount || amount <= 0) { showToast("Enter a valid amount.", "error"); return; }
-  if (amount > STATE.virtualBalance) { showToast("Insufficient balance.", "error"); return; }
 
-  const price = STATE.orderType === "limit"
-    ? parseFloat(document.getElementById("limit-price").value) || STATE.prices[STATE.selectedAsset]
-    : STATE.prices[STATE.selectedAsset];
-
-  if (!price || price <= 0) { showToast("Price not available yet. Try again.", "error"); return; }
-
-  const leverage = parseInt(leverageSlider.value);
-  const total = amount * leverage;
-  const qty = total / price;
-  const fee = total * 0.001;
+  const symbol = STATE.selectedAsset;
   const side = STATE.tradeSide;
+  const leverage = parseInt(leverageSlider.value);
+  const marketPrice = STATE.prices[symbol];
+  const total = amount * leverage;
+  const fee = total * 0.001;
 
-  // Deduct margin (not full leveraged amount)
+  // Margin AND fee must be covered (otherwise the balance can go negative)
+  if (amount + fee > STATE.virtualBalance) { showToast("Insufficient balance (margin + fee).", "error"); return; }
+  if (!marketPrice) { showToast("Price not available yet. Try again.", "error"); return; }
+
+  // Reserve margin + fee now (released again if a pending order is cancelled)
   STATE.virtualBalance -= (amount + fee);
 
-  const position = {
-    id: Date.now(),
-    symbol: STATE.selectedAsset,
+  if (STATE.orderType === "limit") {
+    const limitPrice = parseFloat(document.getElementById("limit-price").value);
+    if (!limitPrice || limitPrice <= 0) {
+      STATE.virtualBalance += amount + fee;
+      showToast("Enter a valid limit price.", "error");
+      return;
+    }
+    // A limit order only fills at its price or better:
+    // buy fills when market ≤ limit, sell fills when market ≥ limit.
+    const marketable = side === "buy" ? marketPrice <= limitPrice : marketPrice >= limitPrice;
+    if (marketable) {
+      openPosition({ symbol, side, price: marketPrice, amount, leverage, fee });
+    } else {
+      STATE.orders.push({ id: Date.now(), symbol, side, limitPrice, amount, leverage, fee, created: new Date().toLocaleTimeString() });
+      saveState();
+      updateBalanceDisplay();
+      renderPositions();
+      showToast(`⏳ Limit ${side} ${symbol} @ $${formatPrice(limitPrice)} placed — fills when price reaches it`, "success");
+    }
+  } else {
+    openPosition({ symbol, side, price: marketPrice, amount, leverage, fee });
+  }
+
+  document.getElementById("trade-amount").value = "";
+  updateTradeSummary();
+}
+
+function openPosition({ symbol, side, price, amount, leverage, fee }) {
+  const total = amount * leverage;
+  const qty = total / price;
+  STATE.positions.push({
+    id: Date.now() + Math.random(),
+    symbol,
     side,
     entryPrice: price,
     qty,
@@ -509,39 +539,79 @@ function placeTrade() {
     fee,
     openTime: new Date().toLocaleTimeString(),
     currentPnl: 0,
-  };
+  });
 
-  STATE.positions.push(position);
   saveState();
   updateBalanceDisplay();
   renderPositions();
-  updateTradeSummary();
   updatePortfolioStats();
   updateAllocationChart();
-  document.getElementById("trade-amount").value = "";
 
   showToast(
-    `${side === "buy" ? "🟢 Bought" : "🔴 Shorted"} ${qty.toFixed(6)} ${STATE.selectedAsset} @ $${formatPrice(price)}`,
+    `${side === "buy" ? "🟢 Bought" : "🔴 Shorted"} ${qty.toFixed(6)} ${symbol} @ $${formatPrice(price)}`,
     "success"
   );
 }
 
+// Fill pending limit orders whose price has been reached
+function processLimitOrders() {
+  const filled = STATE.orders.filter((o) => {
+    const price = STATE.prices[o.symbol];
+    if (!price) return false;
+    return o.side === "buy" ? price <= o.limitPrice : price >= o.limitPrice;
+  });
+  if (!filled.length) return;
+  STATE.orders = STATE.orders.filter((o) => !filled.includes(o));
+  filled.forEach((o) => openPosition({ ...o, price: o.limitPrice }));
+}
+
+function cancelOrder(id) {
+  const order = STATE.orders.find((o) => o.id === id);
+  if (!order) return;
+  STATE.orders = STATE.orders.filter((o) => o.id !== id);
+  STATE.virtualBalance += order.amount + order.fee;
+  saveState();
+  updateBalanceDisplay();
+  renderPositions();
+  showToast(`Order cancelled — $${(order.amount + order.fee).toFixed(2)} released`, "success");
+}
+
 function updatePositionsPnL() {
+  processLimitOrders();
+  const liquidated = [];
   STATE.positions.forEach((pos) => {
     const currentPrice = STATE.prices[pos.symbol] || pos.entryPrice;
     const priceDiff = currentPrice - pos.entryPrice;
     const direction = pos.side === "buy" ? 1 : -1;
     pos.currentPnl = priceDiff * pos.qty * direction;
+    // Liquidation: the loss has eaten the whole margin
+    if (pos.currentPnl <= -pos.margin) liquidated.push(pos.id);
   });
+  liquidated.forEach((id) => closePosition(id, { liquidated: true }));
   renderPositions();
   updatePortfolioStats();
 }
 
 function renderPositions() {
   const list = document.getElementById("positions-list");
+  const ordersHTML = STATE.orders.map((o) => `
+      <div class="position-row pending">
+        <div class="pos-info">
+          <span class="pos-symbol">${o.symbol}</span>
+          <span class="pos-side ${o.side}">LIMIT ${o.side.toUpperCase()} ${o.leverage}x</span>
+        </div>
+        <div class="pos-prices">
+          <span class="pos-entry">Limit: $${formatPrice(o.limitPrice)}</span>
+          <span class="pos-current">Now: $${formatPrice(STATE.prices[o.symbol] || 0)}</span>
+        </div>
+        <div class="pos-pnl">Pending</div>
+        <button class="close-pos-btn cancel-order-btn" data-id="${o.id}">Cancel</button>
+      </div>`).join("");
+
   if (!STATE.positions.length) {
-    list.innerHTML = `<p class="no-positions">No open positions. Place a trade above.</p>`;
+    list.innerHTML = ordersHTML || `<p class="no-positions">No open positions. Place a trade above.</p>`;
     document.getElementById("positions-pnl-total").textContent = "";
+    bindOrderButtons();
     return;
   }
 
@@ -568,21 +638,29 @@ function renderPositions() {
         <button class="close-pos-btn" data-id="${pos.id}">Close</button>
       </div>
     `;
-  }).join("");
+  }).join("") + ordersHTML;
 
-  document.querySelectorAll(".close-pos-btn").forEach((btn) => {
-    btn.addEventListener("click", () => closePosition(parseInt(btn.dataset.id)));
+  bindOrderButtons();
+}
+
+function bindOrderButtons() {
+  document.querySelectorAll(".close-pos-btn:not(.cancel-order-btn)").forEach((btn) => {
+    btn.addEventListener("click", () => closePosition(Number(btn.dataset.id)));
+  });
+  document.querySelectorAll(".cancel-order-btn").forEach((btn) => {
+    btn.addEventListener("click", () => cancelOrder(Number(btn.dataset.id)));
   });
 }
 
-function closePosition(id) {
+function closePosition(id, { liquidated = false } = {}) {
   const idx = STATE.positions.findIndex((p) => p.id === id);
   if (idx === -1) return;
   const pos = STATE.positions[idx];
   const currentPrice = STATE.prices[pos.symbol] || pos.entryPrice;
   const priceDiff = currentPrice - pos.entryPrice;
   const direction = pos.side === "buy" ? 1 : -1;
-  const pnl = priceDiff * pos.qty * direction;
+  // You can never lose more than the margin you put up
+  const pnl = Math.max(priceDiff * pos.qty * direction, -pos.margin);
   const closeTime = new Date().toLocaleTimeString();
 
   // Return margin + pnl
@@ -597,6 +675,7 @@ function closePosition(id) {
     closePrice: currentPrice,
     qty: pos.qty,
     pnl,
+    liquidated,
     time: closeTime,
   });
 
@@ -612,7 +691,12 @@ function closePosition(id) {
   updateAllocationChart();
 
   const sign = pnl >= 0 ? "+" : "";
-  showToast(`Position closed: ${sign}$${pnl.toFixed(2)} P&L`, pnl >= 0 ? "success" : "error");
+  showToast(
+    liquidated
+      ? `⚠️ ${pos.symbol} ${pos.leverage}x position liquidated: -$${pos.margin.toFixed(2)}`
+      : `Position closed: ${sign}$${pnl.toFixed(2)} P&L`,
+    pnl >= 0 ? "success" : "error"
+  );
 }
 
 function renderHistory() {
@@ -627,7 +711,7 @@ function renderHistory() {
     return `
       <div class="history-row">
         <span class="pos-symbol">${h.symbol}</span>
-        <span class="pos-side ${h.side}">${h.side.toUpperCase()}</span>
+        <span class="pos-side ${h.side}">${h.side.toUpperCase()}${h.liquidated ? " · LIQ" : ""}</span>
         <span class="his-price">$${formatPrice(h.closePrice)}</span>
         <span class="pos-pnl ${pnlClass}">${pnlSign}$${h.pnl.toFixed(2)}</span>
         <span class="his-time">${h.time}</span>
@@ -808,6 +892,7 @@ ob(allSection, "element--hidden", optionList);
 function saveState() {
   localStorage.setItem("cp_balance", STATE.virtualBalance.toString());
   localStorage.setItem("cp_positions", JSON.stringify(STATE.positions));
+  localStorage.setItem("cp_orders", JSON.stringify(STATE.orders));
   localStorage.setItem("cp_history", JSON.stringify(STATE.history));
   localStorage.setItem("cp_pnl", JSON.stringify(STATE.pnlHistory));
 }
