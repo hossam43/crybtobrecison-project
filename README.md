@@ -19,13 +19,14 @@ A fully interactive crypto trading web app built with vanilla HTML, CSS, and Jav
 
 ### 💹 Trade Simulator
 - Start with **$10,000 in virtual funds**
-- Place **Market** or **Limit** orders
+- Place **Market** or **Limit** orders. Limit orders wait as *pending* until the price reaches them (buy ≤ limit, sell ≥ limit), reserve their margin, and can be cancelled
 - Set **leverage** from 1x up to 20x with a live risk indicator
 - Use **preset buttons** (25% / 50% / 75% / 100% of balance)
 - Live trade summary: estimated quantity, total exposure, fee (0.1%), and market price
 - **Buy / Long** and **Sell / Short** both supported
 - Open positions show **live P&L** as prices update
 - Close any position at any time to lock in gains or losses
+- **Liquidation**: if a loss eats the whole margin, the position is closed automatically, so you can never lose more than you put up
 
 ### 📖 Order Book
 - Simulated bid/ask depth with volume bars
@@ -46,7 +47,7 @@ A fully interactive crypto trading web app built with vanilla HTML, CSS, and Jav
 ## 📁 Project Structure
 
 ```
-portfolio-v1/
+crybtobrecison-project/
 ├── index.html              # Main HTML — all sections and markup
 ├── app.js                  # All JS logic (prices, chart, trade engine, portfolio)
 ├── intersectionObserver.js # Scroll reveal utility (unchanged)
@@ -67,8 +68,8 @@ No build step needed. Just open the project in a browser:
 
 ```bash
 # Clone the repo
-git clone https://github.com/hossam43/portfolio-v1.git
-cd portfolio-v1
+git clone https://github.com/hossam43/crybtobrecison-project.git
+cd crybtobrecison-project
 
 # Open directly in browser
 open index.html
@@ -135,7 +136,7 @@ The codebase is structured so changes stay isolated:
 
 ## 👤 Author
 
-**Hossam Ayman**  
+**Hossam Ayman** · [Portfolio](https://master--hossam-ayman.netlify.app/)  
 Built as a frontend portfolio project showcasing real JavaScript logic, API integration, and interactive UI design.
 
 ---

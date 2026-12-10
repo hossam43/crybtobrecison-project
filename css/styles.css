@@ -584,3 +584,9 @@ p { font-size: 1.6rem; line-height: 1.7; color: #adb5bd; }
 .footer-description { font-size: 1.2rem; }
 .footer-link:link, .footer-link:visited { text-decoration: none; font-size: 1.6rem; color: #767676; transition: all 0.3s; }
 .footer-link:hover, .footer-link:active { color: #9e2de6; }
+
+/* Pending limit orders */
+.position-row.pending {
+  border-style: dashed;
+  opacity: 0.85;
+}
